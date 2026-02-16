@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hydro-Battleship: Naval Warfare</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.4.0/p5.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Black+Ops+One&display=swap" rel="stylesheet">
+    <style>
+        body { margin: 0; padding: 0; overflow: hidden; background-color: #87CEEB; user-select: none; }
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            font-family: 'Black Ops One', cursive;
+            color: #1e293b;
+            pointer-events: none;
+            z-index: 10;
+        }
+        .hud-text { font-size: 1.5rem; text-shadow: 2px 2px 0px rgba(255,255,255,0.5); margin-bottom: 5px; }
+        .controls { font-size: 0.9rem; color: #334155; margin-top: 10px; font-family: sans-serif; font-weight: bold; background: rgba(255,255,255,0.5); padding: 10px; border-radius: 5px; display: inline-block;}
+        
+        #game-over {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(30, 41, 59, 0.95);
+            color: white;
+            padding: 40px;
+            border-radius: 10px;
+            text-align: center;
+            font-family: 'Black Ops One', cursive;
+            display: none;
+            z-index: 20;
+            border: 4px solid #ef4444;
+            box-shadow: 0 0 20px rgba(0,0,0,0.8);
+        }
+        button {
+            background: #ef4444;
+            border: none;
+            padding: 15px 30px;
+            color: white;
+            font-family: 'Black Ops One', cursive;
+            font-size: 1.5rem;
+            cursor: pointer;
+            margin-top: 20px;
+            border-radius: 5px;
+            transition: background 0.2s;
+        }
+        button:hover { background: #dc2626; }
+        
+        /* Health Bar Container */
+        #health-container {
+            width: 300px;
+            height: 20px;
+            background: #333;
+            border: 2px solid white;
+            margin-top: 5px;
+        }
+        #health-fill {
+            width: 100%;
+            height: 100%;
+            background: #22c55e;
+            transition: width 0.2s;
+        }
+    </style>
+</head>
+<body>
+    <div id="ui-layer">
+        <h1 style="margin:0; font-size: 2.5rem; color: #0f172a;">IRON TIDES</h1>
+        <div id="health-container"><div id="health-fill"></div></div>
+        <div class="hud-text" id="score-display">SCORE: 0</div>
+        
+        <div class="controls">
+            [A / D] Move Ship <br>
+            [MOUSE] Aim Turret <br>
+            [L-CLICK] Main Cannons (vs Ships) <br>
+            [SPACE] AA Flak (vs Helis)
+        </div>
+    </div>
+
+    <div id="game-over">
+        <h1 style="font-size: 3rem; margin: 0 0 20px 0;">SUNK!</h1>
+        <p id="final-score" style="font-size: 1.5rem;">SCORE: 0</p>
+        <button onclick="resetGame()">DEPLOY AGAIN</button>
+    </div>
+
+    <script>
+        // Game State
+        let player;
+        let bullets = [];
+        let enemies = [];
+        let particles = [];
+        let explosions = [];
+        let time = 0;
+        let score = 0;
+        let waveIntensity = 60;
+        let isGameOver = false;
+        
+        // Assets / Config
+        const GRAVITY = 0.2;
+        
+        function setup() {
+            createCanvas(windowWidth, windowHeight);
+            resetGame();
+        }
+
+        function resetGame() {
+            player = new Battleship(width / 2);
+            bullets = [];
+            enemies = [];
+            particles = [];
+            explosions = [];
+            score = 0;
+            time = 0;
+            isGameOver = false;
+            document.getElementById('game-over').style.display = 'none';
+            updateHealthUI();
+            loop();
+        }
+
+        function draw() {
+            background(135, 206, 235); // Sky Blue
+
+            if (isGameOver) return;
+
+            // Spawning Logic
+            handleSpawns();
+
+            // 1. Draw Background Elements (Sun, Clouds could go here)
+            
+            // 2. Calculate Water Physics
+            // We draw the water later to cover the bottom of ships, 
+            // but we need the height for physics now.
+            
+            // 3. Update & Draw Enemies
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                let e = enemies[i];
+                e.update();
+                e.display();
+                
+                // Collision with Player
+                if (e.type === 'bomb' && dist(e.pos.x, e.pos.y, player.pos.x, player.pos.y) < 60) {
+                    player.takeDamage(10);
+                    createExplosion(e.pos.x, e.pos.y, 'water');
+                    enemies.splice(i, 1);
+                }
+                
+                if (e.dead) enemies.splice(i, 1);
+            }
+
+            // 4. Update & Draw Player
+            let waterY = getWaterHeight(player.pos.x);
+            player.applyPhysics(waterY);
+            player.update();
+            player.display();
+
+            // 5. Projectiles
+            handleProjectiles();
+
+            // 6. Draw Water (The Ocean)
+            drawWater();
+
+            // 7. Explosions & Particles (drawn on top of water)
+            handleParticles();
+
+            // 8. UI & Logic
+            time += 0.02;
+            
+            if (player.hp <= 0) gameOver();
+        }
+
+        function handleSpawns() {
+            // Difficulty curve
+            let spawnRate = map(score, 0, 5000, 200, 80);
+            
+            if (frameCount % Math.floor(spawnRate) === 0) {
+                // Spawn Enemy Ship
+                let side = random() > 0.5 ? -100 : width + 100;
+                enemies.push(new EnemyShip(side));
+            }
+            
+            if (frameCount % Math.floor(spawnRate * 1.5) === 0) {
+                // Spawn Helicopter
+                let side = random() > 0.5 ? -50 : width + 50;
+                enemies.push(new Helicopter(side));
+            }
+        }
+
+        function handleProjectiles() {
+            for (let i = bullets.length - 1; i >= 0; i--) {
+                let b = bullets[i];
+                b.update();
+                b.display();
+
+                // Clean up bounds
+                if (b.pos.y > height || b.pos.x < -100 || b.pos.x > width + 100) {
+                    // Splash effect if hitting water
+                    if(b.pos.y > getWaterHeight(b.pos.x)) {
+                        createSplash(b.pos.x, getWaterHeight(b.pos.x));
+                        bullets.splice(i, 1);
+                        continue;
+                    }
+                }
+
+                // Check Collisions
+                let hit = false;
+                
+                // Player Bullet hitting Enemies
+                if (b.team === 'player') {
+                    for (let e of enemies) {
+                        if (dist(b.pos.x, b.pos.y, e.pos.x, e.pos.y) < e.size) {
+                            e.takeDamage(b.damage);
+                            createExplosion(b.pos.x, b.pos.y, 'air');
+                            hit = true;
+                            break;
+                        }
+                    }
+                } 
+                // Enemy Bullet hitting Player
+                else if (b.team === 'enemy') {
+                    if (dist(b.pos.x, b.pos.y, player.pos.x, player.pos.y) < 60) {
+                        player.takeDamage(b.damage);
+                        createExplosion(b.pos.x, b.pos.y, 'metal');
+                        hit = true;
+                    }
+                }
+
+                if (hit) bullets.splice(i, 1);
+            }
+        }
+
+        function handleParticles() {
+            for (let i = particles.length - 1; i >= 0; i--) {
+                particles[i].update();
+                particles[i].display();
+                if (particles[i].life <= 0) particles.splice(i, 1);
+            }
+        }
+
+        // --- PHYSICS & MATH ---
+
+        function getWaterHeight(x) {
+            // Complex wave function for realistic heavy swells
+            let wave1 = sin(x * 0.003 + time) * waveIntensity;
+            let wave2 = sin(x * 0.01 - time * 0.5) * (waveIntensity * 0.4);
+            let wave3 = sin(x * 0.02 + time * 2) * 10; // Choppy surface
+            return height * 0.75 + wave1 + wave2 + wave3;
+        }
+
+        function drawWater() {
+            noStroke();
+            // Darker deep water
+            fill(30, 64, 175, 230);
+            beginShape();
+            vertex(0, height);
+            for (let x = 0; x <= width; x += 15) {
+                vertex(x, getWaterHeight(x));
+            }
+            vertex(width, height);
+            endShape(CLOSE);
+            
+            // Lighter surface line
+            stroke(56, 189, 248, 150);
+            strokeWeight(5);
+            noFill();
+            beginShape();
+            for (let x = 0; x <= width; x += 15) {
+                vertex(x, getWaterHeight(x));
+            }
+            endShape();
+        }
+
+        // --- CLASSES ---
+
+        class Battleship {
+            constructor(x) {
+                this.pos = createVector(x, height/2);
+                this.vel = createVector(0, 0);
+                this.acc = createVector(0, 0);
+                this.angle = 0;
+                this.hp = 100;
+                this.maxHp = 100;
+                this.mainCooldown = 0;
+                this.aaCooldown = 0;
+            }
+
+            applyPhysics(waterY) {
+                // Movement Logic (A/D Keys)
+                if (keyIsDown(65)) this.acc.x = -0.2; // A
+                else if (keyIsDown(68)) this.acc.x = 0.2; // D
+                
+                // Friction
+                this.vel.x *= 0.95;
+
+                // Buoyancy
+                if (this.pos.y > waterY) {
+                    let depth = this.pos.y - waterY;
+                    let bForce = map(depth, 0, 50, 0, -0.8); // Heavier ship, less bouncy
+                    this.acc.y += bForce;
+                    this.vel.y *= 0.9; // Water drag
+                    
+                    // Angle calculation (Heavy ships rock slowly)
+                    let xOffset = 40;
+                    let y1 = getWaterHeight(this.pos.x - xOffset);
+                    let y2 = getWaterHeight(this.pos.x + xOffset);
+                    let targetAngle = atan2(y2 - y1, xOffset * 2);
+                    this.angle = lerp(this.angle, targetAngle, 0.05); // Slow lerp for mass feel
+                } else {
+                    this.acc.y += 0.2; // Gravity
+                }
+            }
+
+            update() {
+                this.vel.add(this.acc);
+                this.pos.add(this.vel);
+                this.acc.mult(0);
+                
+                // Constrain to screen
+                this.pos.x = constrain(this.pos.x, 50, width - 50);
+
+                // Weapons
+                if (this.mainCooldown > 0) this.mainCooldown--;
+                if (this.aaCooldown > 0) this.aaCooldown--;
+
+                // Controls for shooting
+                if (mouseIsPressed && mouseButton === LEFT && this.mainCooldown <= 0) {
+                    this.fireMainGun();
+                }
+                if (keyIsDown(32) && this.aaCooldown <= 0) { // Spacebar
+                    this.fireAAGun();
+                }
+            }
+
+            fireMainGun() {
+                let turretPos = createVector(this.pos.x, this.pos.y - 25);
+                let mousePos = createVector(mouseX, mouseY);
+                let dir = p5.Vector.sub(mousePos, turretPos);
+                
+                // Add arc compensation logic visually, but projectile handles physics
+                let angle = dir.heading();
+                let power = constrain(dist(this.pos.x, this.pos.y, mouseX, mouseY) * 0.08, 10, 25);
+                
+                let b = new Bullet(turretPos.x, turretPos.y, angle, power, 'main', 'player');
+                bullets.push(b);
+                this.mainCooldown = 40; // Slow reload
+                
+                // Recoil
+                this.vel.x -= cos(angle) * 1; 
+                this.vel.y += sin(angle) * 1;
+            }
+
+            fireAAGun() {
+                let b = new Bullet(this.pos.x + random(-20, 20), this.pos.y - 30, -PI/2 + random(-0.2, 0.2), 20, 'aa', 'player');
+                bullets.push(b);
+                this.aaCooldown = 5; // Fast fire
+            }
+
+            takeDamage(amount) {
+                this.hp -= amount;
+                updateHealthUI();
+            }
+
+            display() {
+                push();
+                translate(this.pos.x, this.pos.y);
+                rotate(this.angle);
+                
+                // Hull
+                fill(71, 85, 105); // Slate 700
+                stroke(30);
+                strokeWeight(2);
+                
+                // Main Body
+                beginShape();
+                vertex(-60, -10);
+                vertex(60, -10);
+                vertex(50, 20);
+                vertex(-50, 20);
+                endShape(CLOSE);
+
+                // Superstructure
+                fill(100, 116, 139);
+                rect(-30, -30, 50, 20);
+                rect(-10, -45, 15, 15); // Radar tower
+
+                // Turret (Rotates to mouse)
+                push();
+                translate(10, -15);
+                // Calculate local angle to mouse
+                let angleToMouse = atan2(mouseY - this.pos.y, mouseX - this.pos.x) - this.angle;
+                rotate(angleToMouse);
+                fill(50);
+                rect(0, -5, 40, 10); // Barrel
+                fill(100);
+                ellipse(0, 0, 20, 20); // Turret base
+                pop();
+
+                pop();
+            }
+        }
+
+        class EnemyShip {
+            constructor(x) {
+                this.pos = createVector(x, height/2);
+                this.speed = random(1, 2.5);
+                this.hp = 60;
+                this.dead = false;
+                this.size = 50;
+                this.reload = 100;
+            }
+
+            update() {
+                // Physics on waves
+                let waterY = getWaterHeight(this.pos.x);
+                this.pos.y = lerp(this.pos.y, waterY + 5, 0.1);
+                
+                // Move towards player
+                if (this.pos.x < player.pos.x - 150) this.pos.x += this.speed;
+                else if (this.pos.x > player.pos.x + 150) this.pos.x -= this.speed;
+
+                // Shoot
+                this.reload--;
+                if (this.reload <= 0 && dist(this.pos.x, this.pos.y, player.pos.x, player.pos.y) < 600) {
+                    this.fire();
+                    this.reload = 150;
+                }
+            }
+
+            fire() {
+                let dir = p5.Vector.sub(player.pos, this.pos);
+                let angle = dir.heading() - 0.2; // Aim slightly up
+                let distToPlayer = dir.mag();
+                let power = map(distToPlayer, 0, 600, 10, 22);
+                
+                bullets.push(new Bullet(this.pos.x, this.pos.y - 20, angle, power, 'main', 'enemy'));
+            }
+
+            takeDamage(dmg) {
+                this.hp -= dmg;
+                if (this.hp <= 0) {
+                    this.dead = true;
+                    score += 500;
+                    document.getElementById('score-display').innerText = "SCORE: " + score;
+                    createExplosion(this.pos.x, this.pos.y, 'big');
+                }
+            }
+
+            display() {
+                push();
+                translate(this.pos.x, this.pos.y);
+                // Simple tilt based on wave slope
+                let slope = (getWaterHeight(this.pos.x+10) - getWaterHeight(this.pos.x-10)) / 20;
+                rotate(atan(slope));
+                
+                fill(185, 28, 28); // Red Enemy
+                noStroke();
+                beginShape();
+                vertex(-40, -10);
+                vertex(40, -10);
+                vertex(30, 15);
+                vertex(-30, 15);
+                endShape(CLOSE);
+                
+                fill(100);
+                rect(-10, -20, 20, 10); // Cabin
+                pop();
+            }
+        }
+
+        class Helicopter {
+            constructor(x) {
+                this.pos = createVector(x, random(50, 200));
+                this.vel = createVector(x < width/2 ? 3 : -3, 0);
+                this.hp = 20;
+                this.dead = false;
+                this.size = 40;
+                this.dropCooldown = 60;
+            }
+
+            update() {
+                this.pos.add(this.vel);
+                this.pos.y += sin(frameCount * 0.1) * 2; // Hover bob
+                
+                // Bombing logic
+                if (abs(this.pos.x - player.pos.x) < 50 && frameCount % 60 === 0) {
+                    // Drop Bomb
+                    enemies.push(new Bomb(this.pos.x, this.pos.y));
+                }
+
+                if (this.pos.x < -200 || this.pos.x > width + 200) this.dead = true;
+            }
+
+            takeDamage(dmg) {
+                this.hp -= dmg;
+                if (this.hp <= 0) {
+                    this.dead = true;
+                    score += 200;
+                    document.getElementById('score-display').innerText = "SCORE: " + score;
+                    createExplosion(this.pos.x, this.pos.y, 'air');
+                }
+            }
+
+            display() {
+                push();
+                translate(this.pos.x, this.pos.y);
+                if (this.vel.x > 0) scale(-1, 1); // Flip if moving right
+                
+                fill(50);
+                rect(-20, -10, 40, 20, 5); // Body
+                rect(-35, -5, 15, 5); // Tail
+                
+                // Rotor
+                stroke(200);
+                strokeWeight(4);
+                line(-40, -15, 40, -15);
+                noStroke();
+                pop();
+            }
+        }
+
+        class Bomb {
+            constructor(x, y) {
+                this.pos = createVector(x, y);
+                this.vel = createVector(0, 5);
+                this.type = 'bomb';
+                this.size = 20;
+                this.dead = false;
+            }
+            update() {
+                this.pos.add(this.vel);
+                if (this.pos.y > height) this.dead = true;
+            }
+            takeDamage() { /* Invincible */ }
+            display() {
+                fill(0);
+                ellipse(this.pos.x, this.pos.y, 15, 15);
+            }
+        }
+
+        class Bullet {
+            constructor(x, y, angle, speed, type, team) {
+                this.pos = createVector(x, y);
+                this.vel = p5.Vector.fromAngle(angle).mult(speed);
+                this.type = type; // 'main' or 'aa'
+                this.team = team;
+                this.damage = (type === 'main') ? 30 : 10;
+                if(type === 'main') this.damage = 35;
+            }
+
+            update() {
+                this.pos.add(this.vel);
+                if (this.type === 'main') {
+                    this.vel.y += GRAVITY; // Gravity only affects cannonballs
+                }
+            }
+
+            display() {
+                push();
+                translate(this.pos.x, this.pos.y);
+                rotate(this.vel.heading());
+                if (this.type === 'main') {
+                    fill(20);
+                    ellipse(0, 0, 10, 10);
+                } else {
+                    fill(255, 255, 0); // Tracers
+                    rect(0, 0, 15, 3);
+                }
+                pop();
+            }
+        }
+
+        class Particle {
+            constructor(x, y, type) {
+                this.pos = createVector(x, y);
+                this.vel = p5.Vector.random2D().mult(random(1, 5));
+                this.life = 255;
+                this.type = type; // 'water', 'fire', 'smoke'
+            }
+            update() {
+                this.pos.add(this.vel);
+                this.life -= 10;
+                if (this.type === 'water') this.vel.y += 0.2;
+            }
+            display() {
+                noStroke();
+                if (this.type === 'water') fill(200, 240, 255, this.life);
+                else if (this.type === 'fire') fill(255, random(100, 200), 0, this.life);
+                else fill(100, this.life);
+                
+                ellipse(this.pos.x, this.pos.y, random(5, 15));
+            }
+        }
+
+        function createSplash(x, y) {
+            for(let i=0; i<10; i++) particles.push(new Particle(x, y, 'water'));
+        }
+
+        function createExplosion(x, y, type) {
+            let count = type === 'big' ? 30 : 10;
+            for(let i=0; i<count; i++) {
+                particles.push(new Particle(x, y, 'fire'));
+                particles.push(new Particle(x, y, 'smoke'));
+            }
+        }
+
+        function updateHealthUI() {
+            let pct = max(0, (player.hp / player.maxHp) * 100);
+            document.getElementById('health-fill').style.width = pct + "%";
+            
+            // Color shift logic
+            let bar = document.getElementById('health-fill');
+            if(pct > 50) bar.style.backgroundColor = "#22c55e";
+            else if (pct > 25) bar.style.backgroundColor = "#eab308";
+            else bar.style.backgroundColor = "#ef4444";
+        }
+
+        function gameOver() {
+            isGameOver = true;
+            document.getElementById('game-over').style.display = 'block';
+            document.getElementById('final-score').innerText = "FINAL SCORE: " + score;
+            noLoop();
+        }
+
+        function windowResized() { resizeCanvas(windowWidth, windowHeight); }
+    </script>
+</body>
+</html>
